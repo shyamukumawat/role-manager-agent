@@ -55,6 +55,8 @@ RUN groupadd --system --gid 10001 rolemgr \
 
 COPY --from=builder --chown=root:root /app/.venv /app/.venv
 COPY --from=builder --chown=root:root /app/backend /app/backend
+# CloudFormation templates, served by GET /api/v1/setup/templates/{name}
+COPY --chown=root:root infra/aws/*.yaml /app/infra/aws/
 
 # Code is root-owned and read-only for the service user.
 USER rolemgr

@@ -1,8 +1,13 @@
 """Application settings, read from environment variables prefixed with ROLEMGR_ (or a .env file)."""
 
 from functools import lru_cache
+from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# repo root in dev (…/backend/src/config.py -> …), /app in the Docker image
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -39,6 +44,27 @@ class Settings(BaseSettings):
 
     # Plans (Phase 3)
     plan_expiry_hours: int = 24
+
+    # LLM / agent (Phase 2)
+    llm_provider: str = "anthropic"  # anthropic | fake (tests)
+    llm_model: str = "claude-opus-5-5"
+    llm_effort: str = "medium"  # low | medium | high | xhigh | max
+    llm_max_tokens: int = 16000
+    llm_thinking_display: str = "summarized"  # summarized | omitted
+    llm_server_fallbacks: bool = True  # Claude API: fallbacks="default" on refusals
+    # Read from ROLEMGR_ANTHROPIC_API_KEY or plain ANTHROPIC_API_KEY. Never logged or returned.
+    anthropic_api_key: str = Field(
+        default="", validation_alias=AliasChoices("ROLEMGR_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
+    )
+
+    # Chat limits
+    chat_max_steps: int = 15  # LLM calls per turn
+    chat_max_turns_per_session: int = 50
+    chat_daily_token_budget: int = 2_000_000  # input+output tokens per person per UTC day; 0 = off
+    chat_turn_workers: int = 4  # concurrent turns per API process
+
+    # CloudFormation templates served by GET /setup/templates/{name}
+    setup_templates_dir: Path = _ROOT / "infra" / "aws"
 
 
 @lru_cache

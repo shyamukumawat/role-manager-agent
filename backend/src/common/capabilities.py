@@ -18,6 +18,7 @@ ACCESS_READ: Final = "access.read"            # ask "who can do what" (Phase 2 a
 PEOPLE_READ: Final = "people.read"
 INVENTORY_READ: Final = "inventory.read"      # connections list, accounts, environments, principals
 JOBS_READ: Final = "jobs.read"
+CHAT_USE: Final = "chat.use"                  # use the chat agent (Phase 2)
 
 INVENTORY_REFRESH: Final = "inventory.refresh"  # trigger snapshot refresh of an account
 AUDIT_READ: Final = "audit.read"                # own events only
@@ -38,7 +39,7 @@ CATALOG_MANAGE: Final = "catalog.manage"
 AUDIT_READ_ALL: Final = "audit.read_all"
 SETTINGS_MANAGE: Final = "settings.manage"
 
-_VIEWER_CAPS = frozenset({ACCESS_READ, PEOPLE_READ, INVENTORY_READ, JOBS_READ})
+_VIEWER_CAPS = frozenset({ACCESS_READ, PEOPLE_READ, INVENTORY_READ, JOBS_READ, CHAT_USE})
 _ADMIN_CAPS = _VIEWER_CAPS | {
     INVENTORY_REFRESH, AUDIT_READ, PLAN_CREATE, PLAN_APPROVE, AWS_USER_CREATE,
     AWS_USER_OFFBOARD, AWS_GRANT, AWS_REVOKE, AWS_KEY_MANAGE, AWS_SERVICE_ROLE_CREATE,

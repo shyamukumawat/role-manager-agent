@@ -10,16 +10,19 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
 
 from rolemgr_cli import __version__
 from rolemgr_cli.auth_store import TokenStore
-from rolemgr_cli.errors import ApiError, CliError, NotLoggedIn
+from rolemgr_cli.errors import ApiError, CliError, ConnectionLost, NotLoggedIn
 
 API_PREFIX = "/api/v1"
 SESSION_ENDED_CODES = {"refresh_token_reused", "invalid_refresh_token"}
+# Server-sent event streams: the server pings every 15 s, so a long read timeout is safe.
+STREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 
 
 def parse_error(resp: httpx.Response) -> ApiError:
@@ -128,6 +131,29 @@ class ApiClient:
             raise NotLoggedIn("Your session has expired.")
         raise err
 
+    def _access_token(self) -> str:
+        tokens = self.tokens
+        if not tokens or not tokens.get("access_token"):
+            raise NotLoggedIn(f"You are not logged in to {self.server}.")
+        return str(tokens["access_token"])
+
+    def send_authed(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any = None,
+        params: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        """Authenticated request (refreshing once on ``invalid_token``); the raw response."""
+        resp = self._send(method, path, json=json, params=params, access_token=self._access_token())
+        if resp.status_code == 401 and parse_error(resp).code == "invalid_token":
+            new = self.refresh()
+            resp = self._send(
+                method, path, json=json, params=params, access_token=new["access_token"]
+            )
+        return resp
+
     def request(
         self,
         method: str,
@@ -139,19 +165,63 @@ class ApiClient:
     ) -> Any:
         if not auth:
             return self._result(self._send(method, path, json=json, params=params))
+        return self._result(self.send_authed(method, path, json=json, params=params))
 
-        tokens = self.tokens
-        if not tokens or not tokens.get("access_token"):
-            raise NotLoggedIn(f"You are not logged in to {self.server}.")
-        resp = self._send(
-            method, path, json=json, params=params, access_token=tokens["access_token"]
+    def download(self, path: str, **params: Any) -> bytes:
+        """GET a non-JSON body (e.g. a YAML file). Raises ApiError on an error status."""
+        resp = self.send_authed("GET", path, params=params)
+        if not resp.is_success:
+            raise parse_error(resp)
+        return resp.content
+
+    # ------------------------------------------------------------ streaming
+
+    def _open_stream(
+        self, path: str, params: dict[str, Any], headers: dict[str, str], token: str
+    ) -> httpx.Response:
+        req = self._http.build_request(
+            "GET",
+            path,
+            params={k: v for k, v in params.items() if v is not None},
+            headers=headers | {"Authorization": f"Bearer {token}"},
+            timeout=STREAM_TIMEOUT,
         )
-        if resp.status_code == 401 and parse_error(resp).code == "invalid_token":
-            new = self.refresh()
-            resp = self._send(
-                method, path, json=json, params=params, access_token=new["access_token"]
-            )
-        return self._result(resp)
+        try:
+            return self._http.send(req, stream=True)
+        except httpx.TransportError as exc:
+            raise ConnectionLost(f"Could not open the event stream on {self.server}.") from exc
+
+    @contextmanager
+    def stream(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Iterator[httpx.Response]:
+        """Open a long-lived authenticated GET (SSE) and yield the streaming response.
+
+        A ``401 invalid_token`` is answered by refreshing the tokens and reopening, **before**
+        anything is streamed. An error status raises :class:`ApiError`; a transport failure
+        while opening raises :class:`ConnectionLost`. Errors while reading the body are raw
+        ``httpx.TransportError`` so the caller can reconnect.
+        """
+        params = params or {}
+        hdrs = {"Accept": "text/event-stream", "Cache-Control": "no-cache"} | (headers or {})
+        resp = self._open_stream(path, params, hdrs, self._access_token())
+        try:
+            if resp.status_code == 401:
+                resp.read()
+                if parse_error(resp).code == "invalid_token":
+                    resp.close()
+                    new = self.refresh()
+                    resp = self._open_stream(path, params, hdrs, new["access_token"])
+            if not resp.is_success:
+                resp.read()
+                raise parse_error(resp)
+            yield resp
+        finally:
+            resp.close()
 
     # ------------------------------------------------------------ helpers
 

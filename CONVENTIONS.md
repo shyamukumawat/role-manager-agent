@@ -16,6 +16,22 @@ Special rule for `backend/src/auth/deps.py`: backend-core replaces the **body** 
 (it may add parameters like `request: Request, db: Session = Depends(get_db)`). It must keep the
 names and signatures of `CurrentUser`, `current_user` and `require` unchanged.
 
+## Team and ownership (Phase 2: chat)
+Phase 1 folders are **frozen** for Phase 2 agents: read them, call their services, but don't edit them (change request instead).
+
+| Owner | Paths |
+|---|---|
+| lead | everything above that the lead owned, plus `backend/src/agent/interface.py`, `docs/api/phase2.md`, `infra/` |
+| agent-core | `backend/src/agent/` (except `interface.py`), `backend/tests/test_agent*.py`, `backend/tests/agent_fixtures.py` |
+| chat-api | `backend/src/chat/`, `backend/src/setup/`, `backend/tests/test_chat*.py`, `backend/tests/test_setup*.py`, `backend/tests/test_usage*.py` |
+| cli | `cli/rolemgr_cli/`, `cli/tests/` |
+
+Phase 2 rules:
+- chat-api imports the agent only through `src.agent` / `src.agent.interface` (see the interface docstring).
+- An `api.py` may define `on_startup()` / `on_shutdown()`; `main.py` runs them in the lifespan.
+- **Tests never call a real LLM.** conftest forces `ROLEMGR_LLM_PROVIDER=fake`. A live test must skip unless `RUN_LIVE=1`.
+- Never put AWS secrets, passwords or tokens into anything the LLM can see (messages, tool results, events).
+
 ## Backend module layout
 Every feature module (`src/<module>/`) has:
 - `models.py`: SQLAlchemy tables (auto-discovered via `src/db/registry.py`, already listed there)

@@ -9,7 +9,18 @@ import typer
 from typer.core import TyperGroup
 
 from rolemgr_cli import __version__
-from rolemgr_cli.commands import accounts, audit, auth, connections, env_rules, environments, jobs
+from rolemgr_cli.commands import (
+    accounts,
+    audit,
+    auth,
+    chat,
+    connections,
+    env_rules,
+    environments,
+    jobs,
+    setup,
+    usage,
+)
 from rolemgr_cli.commands import people as people_cmd
 from rolemgr_cli.errors import ApiError, CliError
 from rolemgr_cli.render import render_exception
@@ -84,6 +95,9 @@ app.add_typer(environments.app, name="environments")
 app.add_typer(env_rules.app, name="env-rules")
 app.add_typer(jobs.app, name="jobs")
 app.add_typer(audit.app, name="audit")
+chat.register(app)
+app.add_typer(setup.app, name="setup")
+usage.register(app)
 
 
 if __name__ == "__main__":

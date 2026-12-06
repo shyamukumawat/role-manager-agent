@@ -33,3 +33,7 @@ class NotLoggedIn(CliError):
 
     def __init__(self, message: str, *, hint: str | None = None) -> None:
         super().__init__(message, exit_code=2, hint=hint or "Run `rolemgr login` to sign in.")
+
+
+class ConnectionLost(CliError):
+    """A streaming connection could not be opened (the caller may retry)."""

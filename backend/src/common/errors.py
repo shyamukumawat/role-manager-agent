@@ -60,6 +60,11 @@ class RateLimited(AppError):
     default_code = "rate_limited"
 
 
+class ServiceUnavailable(AppError):
+    status_code = 503
+    default_code = "service_unavailable"
+
+
 def error_body(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"error": {"code": code, "message": message, "details": details or {}}}
 
