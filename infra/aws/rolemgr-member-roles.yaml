@@ -1,0 +1,308 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  rolemgr access roles for ONE AWS account: RoleManagerRead (read IAM, plus
+  Organizations read in the management account) and RoleManagerWrite (IAM user,
+  group, policy-attachment, access-key and login-profile management, with hard
+  guard rails). Both trust ONLY the rolemgr broker principal and only when it
+  sets a SourceIdentity.
+  Deploy it to every account:
+    * member accounts: a SERVICE_MANAGED StackSet with auto-deployment
+      (IsManagementAccount=false);
+    * the management account: a normal stack (IsManagementAccount=true),
+      because service-managed StackSets never deploy to the management account.
+  See docs/setup-aws.md.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Trust }
+        Parameters: [BrokerPrincipalArn, AllowedSourceIdentityPattern]
+      - Label: { default: Account }
+        Parameters: [IsManagementAccount]
+      - Label: { default: Guard rails }
+        Parameters: [PermissionsBoundaryArn]
+      - Label: { default: Names (keep the defaults unless rolemgr is configured otherwise) }
+        Parameters: [ReadRoleName, WriteRoleName, ManagedPolicyPath]
+
+Parameters:
+  BrokerPrincipalArn:
+    Type: String
+    AllowedPattern: "^arn:aws[a-z-]*:iam::\\d{12}:(user|role)/.+$"
+    Description: >-
+      ARN of the rolemgr broker (output BrokerUserArn of rolemgr-broker.yaml),
+      e.g. arn:aws:iam::111111111111:user/rolemgr-broker. The only principal
+      allowed to assume these roles.
+  IsManagementAccount:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: >-
+      "true" only for the stack in the Organization management account: adds
+      read-only Organizations permissions (account discovery) to the read role.
+  AllowedSourceIdentityPattern:
+    Type: String
+    Default: "*"
+    MinLength: 1
+    Description: >-
+      StringLike pattern the session's SourceIdentity (the rolemgr operator's
+      email) must match, e.g. "*@example.com". "*" still requires a
+      SourceIdentity to be present.
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:iam::(aws|\\d{12}):policy/.+$"
+    Description: >-
+      Optional. When set, RoleManagerWrite may only create IAM users that carry
+      exactly this permissions boundary, and may not remove or change
+      boundaries or edit the boundary policy itself. Leave empty to disable.
+  ReadRoleName:
+    Type: String
+    Default: RoleManagerRead
+    AllowedPattern: "^RoleManager[\\w+=,.@-]{0,53}$"
+    Description: Read role name (must start with RoleManager so the guard rails cover it).
+  WriteRoleName:
+    Type: String
+    Default: RoleManagerWrite
+    AllowedPattern: "^RoleManager[\\w+=,.@-]{0,53}$"
+    Description: Write role name (must start with RoleManager so the guard rails cover it).
+  ManagedPolicyPath:
+    Type: String
+    Default: /rolemgr/
+    AllowedPattern: "^/([\\w+=,.@-]+/)*$"
+    Description: >-
+      IAM path under which RoleManagerWrite may create/edit customer managed
+      policies. Policies elsewhere can be attached but not created or edited.
+
+Conditions:
+  IsManagement: !Equals [!Ref IsManagementAccount, "true"]
+  HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # RoleManagerRead: everything rolemgr's snapshot / discovery needs, read only.
+  # ---------------------------------------------------------------------------
+  ReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref ReadRoleName
+      Description: rolemgr read-only access (IAM snapshot, Organizations discovery). Assumed by the rolemgr broker only.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Only the broker, and only with a SourceIdentity matching the pattern.
+          # StringLike on a missing key evaluates to false, so a session without
+          # SourceIdentity is refused even with the default "*".
+          - Sid: TrustRolemgrBrokerWithSourceIdentity
+            Effect: Allow
+            Principal:
+              AWS: !Ref BrokerPrincipalArn
+            Action:
+              - sts:AssumeRole
+              - sts:SetSourceIdentity
+            Condition:
+              StringLike:
+                sts:SourceIdentity: !Ref AllowedSourceIdentityPattern
+      # iam:Get*, iam:List*, iam:Generate*, iam:Simulate*: covers
+      # GetAccountAuthorizationDetails, ListAccessKeys, GetAccessKeyLastUsed.
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/IAMReadOnlyAccess"
+      Policies: !If
+        - IsManagement
+        - - PolicyName: rolemgr-organizations-read
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                # Account discovery: ListAccounts, ListParents, ListTagsForResource,
+                # DescribeOrganization, ... Read only.
+                - Sid: OrganizationsReadOnly
+                  Effect: Allow
+                  Action:
+                    - organizations:Describe*
+                    - organizations:List*
+                  Resource: "*"
+        - !Ref AWS::NoValue
+      Tags:
+        - Key: managed-by
+          Value: rolemgr
+
+  # ---------------------------------------------------------------------------
+  # RoleManagerWrite: assumed only by rolemgr's executor after human approval.
+  # Scope: IAM users, groups, policy attachments, access keys, login profiles,
+  # tags. No roles, no Organizations, no non-IAM services.
+  # ---------------------------------------------------------------------------
+  WriteRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref WriteRoleName
+      Description: rolemgr IAM write access (users, groups, attachments, keys). Assumed by the rolemgr broker only, after approval.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TrustRolemgrBrokerWithSourceIdentity
+            Effect: Allow
+            Principal:
+              AWS: !Ref BrokerPrincipalArn
+            Action:
+              - sts:AssumeRole
+              - sts:SetSourceIdentity
+            Condition:
+              StringLike:
+                sts:SourceIdentity: !Ref AllowedSourceIdentityPattern
+      # The executor re-reads AWS state just before running a plan (drift check).
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/IAMReadOnlyAccess"
+      Tags:
+        - Key: managed-by
+          Value: rolemgr
+
+  WritePolicy:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref WriteRole
+      PolicyName: rolemgr-iam-write
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # ---------------- Allows ----------------
+          - Sid: ManageUsers
+            Effect: Allow
+            Action:
+              - iam:CreateUser
+              - iam:DeleteUser
+              - iam:UpdateUser
+              - iam:TagUser
+              - iam:UntagUser
+              - iam:PutUserPermissionsBoundary
+              # Inline and managed policy attachment on users
+              - iam:AttachUserPolicy
+              - iam:DetachUserPolicy
+              - iam:PutUserPolicy
+              - iam:DeleteUserPolicy
+              # Access keys (secret shown once to its owner, never stored)
+              - iam:CreateAccessKey
+              - iam:UpdateAccessKey
+              - iam:DeleteAccessKey
+              # Console login profile
+              - iam:CreateLoginProfile
+              - iam:UpdateLoginProfile
+              - iam:DeleteLoginProfile
+              # Clean-up needed before DeleteUser succeeds
+              - iam:DeactivateMFADevice
+              - iam:DeleteSSHPublicKey
+              - iam:DeleteSigningCertificate
+              - iam:DeleteServiceSpecificCredential
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:user/*"
+          - Sid: ManageGroups
+            Effect: Allow
+            Action:
+              - iam:CreateGroup
+              - iam:DeleteGroup
+              - iam:UpdateGroup
+              - iam:AddUserToGroup
+              - iam:RemoveUserFromGroup
+              - iam:AttachGroupPolicy
+              - iam:DetachGroupPolicy
+              - iam:PutGroupPolicy
+              - iam:DeleteGroupPolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:group/*"
+          # Customer managed policies only under the rolemgr path (catalog bundles).
+          - Sid: ManageRolemgrManagedPolicies
+            Effect: Allow
+            Action:
+              - iam:CreatePolicy
+              - iam:CreatePolicyVersion
+              - iam:DeletePolicy
+              - iam:DeletePolicyVersion
+              - iam:SetDefaultPolicyVersion
+              - iam:TagPolicy
+              - iam:UntagPolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy${ManagedPolicyPath}*"
+
+          # ---------------- Guard rails (explicit Deny always wins) ----------------
+          # 1. Never modify rolemgr's own roles (no self-escalation, no tampering
+          #    with trust) or the broker user, in any account.
+          - Sid: DenyTouchingRolemgrIdentities
+            Effect: Deny
+            Action:
+              - iam:Add*
+              - iam:Attach*
+              - iam:Change*
+              - iam:Create*
+              - iam:Deactivate*
+              - iam:Delete*
+              - iam:Detach*
+              - iam:Enable*
+              - iam:PassRole
+              - iam:Put*
+              - iam:Remove*
+              - iam:Reset*
+              - iam:Resync*
+              - iam:Set*
+              - iam:Tag*
+              - iam:Untag*
+              - iam:Update*
+              - iam:Upload*
+            Resource:
+              - !Sub "arn:${AWS::Partition}:iam::*:role/RoleManager*"
+              - !Sub "arn:${AWS::Partition}:iam::*:role/*/RoleManager*"
+              - !Sub "arn:${AWS::Partition}:iam::*:user/rolemgr-broker"
+              - !Sub "arn:${AWS::Partition}:iam::*:user/*/rolemgr-broker"
+              - !Ref BrokerPrincipalArn
+          # 2. No credentials for anything named RoleManager* (e.g. a look-alike
+          #    user someone created to impersonate rolemgr).
+          - Sid: DenyKeysForRoleManagerPrincipals
+            Effect: Deny
+            Action:
+              - iam:CreateAccessKey
+              - iam:UpdateAccessKey
+              - iam:CreateLoginProfile
+              - iam:UpdateLoginProfile
+            Resource:
+              - !Sub "arn:${AWS::Partition}:iam::*:user/RoleManager*"
+              - !Sub "arn:${AWS::Partition}:iam::*:user/*/RoleManager*"
+          # 3. Never act on the account root user.
+          - Sid: DenyRootUser
+            Effect: Deny
+            Action: "*"
+            Resource: !Sub "arn:${AWS::Partition}:iam::*:root"
+          # 4. Optional permissions boundary enforcement.
+          - !If
+            - HasBoundary
+            - Sid: RequireBoundaryOnNewUsers
+              Effect: Deny
+              Action:
+                - iam:CreateUser
+                - iam:PutUserPermissionsBoundary
+              Resource: "*"
+              Condition:
+                StringNotEquals:
+                  iam:PermissionsBoundary: !Ref PermissionsBoundaryArn
+            - !Ref AWS::NoValue
+          - !If
+            - HasBoundary
+            - Sid: DenyRemovingBoundaries
+              Effect: Deny
+              Action: iam:DeleteUserPermissionsBoundary
+              Resource: "*"
+            - !Ref AWS::NoValue
+          - !If
+            - HasBoundary
+            - Sid: DenyEditingBoundaryPolicy
+              Effect: Deny
+              Action:
+                - iam:CreatePolicyVersion
+                - iam:DeletePolicy
+                - iam:DeletePolicyVersion
+                - iam:SetDefaultPolicyVersion
+              Resource: !Ref PermissionsBoundaryArn
+            - !Ref AWS::NoValue
+
+Outputs:
+  ReadRoleArn:
+    Description: RoleManagerRead ARN in this account.
+    Value: !GetAtt ReadRole.Arn
+  WriteRoleArn:
+    Description: RoleManagerWrite ARN in this account.
+    Value: !GetAtt WriteRole.Arn

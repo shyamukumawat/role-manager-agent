@@ -1,0 +1,39 @@
+# Test overlay: adds a moto server that impersonates AWS (STS, IAM, Organizations).
+# No real AWS calls are made.
+#
+#   docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.test.yml up --build
+#
+# Register a connection with any fake key pair (e.g. AKIAIOSFODNN7EXAMPLE / "testing");
+# moto accepts it.
+
+x-fake-aws: &fake-aws
+  ROLEMGR_AWS_ENDPOINT_URL: http://moto:5000
+  ROLEMGR_AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: testing
+  AWS_SECRET_ACCESS_KEY: testing
+  AWS_SESSION_TOKEN: testing
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: "true"
+
+services:
+  moto:
+    image: motoserver/moto:latest
+    ports:
+      - "5000:5000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/moto-api/', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  api:
+    environment: *fake-aws
+    depends_on:
+      moto:
+        condition: service_healthy
+
+  worker:
+    environment: *fake-aws
+    depends_on:
+      moto:
+        condition: service_healthy

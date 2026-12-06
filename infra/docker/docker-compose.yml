@@ -1,0 +1,77 @@
+# rolemgr: Postgres + one-shot migrations + API + worker.
+#
+#   cp .env.example .env            # at the repo root; fill in secrets
+#   docker compose -f infra/docker/docker-compose.yml up --build
+#
+# Paths below are relative to this file (infra/docker/).
+name: rolemgr
+
+x-rolemgr-image: &rolemgr-image
+  image: rolemgr:local
+  build:
+    context: ../..
+    dockerfile: infra/docker/Dockerfile
+
+x-rolemgr-env: &rolemgr-env
+  # Secrets and settings (ROLEMGR_JWT_SECRET, ROLEMGR_MASTER_KEY, ...). Required:
+  # the server must never start with the built-in development defaults.
+  env_file:
+    - path: ../../.env
+      required: true
+  environment:
+    # Overrides any value in .env so the containers always reach the compose Postgres.
+    ROLEMGR_DATABASE_URL: postgresql+psycopg://rolemgr:${POSTGRES_PASSWORD:-rolemgr}@postgres:5432/rolemgr
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rolemgr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rolemgr}
+      POSTGRES_DB: rolemgr
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rolemgr -d rolemgr"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published on the host. Uncomment for local debugging only:
+    # ports: ["127.0.0.1:5432:5432"]
+
+  migrate:
+    <<: [*rolemgr-image, *rolemgr-env]
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: [*rolemgr-image, *rolemgr-env]
+    restart: unless-stopped
+    ports:
+      - "${ROLEMGR_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: [*rolemgr-image, *rolemgr-env]
+    command: ["rolemgr-worker"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

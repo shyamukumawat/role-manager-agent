@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  rolemgr broker identity (POC). Deploy ONCE, in the account where the rolemgr
+  server's credentials live (today: the Organization management account). Creates the IAM user "rolemgr-broker", whose ONLY permission is to
+  assume the RoleManagerRead / RoleManagerWrite roles (deployed by
+  rolemgr-member-roles.yaml) while setting a SourceIdentity.
+  No access key is created here: create it by hand afterwards (see
+  docs/setup-aws.md) so the secret never appears in CloudFormation state,
+  events or outputs.
+
+Parameters:
+  OrgId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^o-[a-z0-9]{10,32}$"
+    Description: >-
+      AWS Organizations id (o-xxxxxxxxxx). When set, the broker can only assume
+      RoleManager* roles in accounts that belong to this organization
+      (aws:ResourceOrgID). Leave empty to skip the restriction (not recommended).
+  ReadRoleName:
+    Type: String
+    Default: RoleManagerRead
+    AllowedPattern: "^[\\w+=,.@-]{1,64}$"
+    Description: Name of the read role in every account (must match rolemgr-member-roles.yaml).
+  WriteRoleName:
+    Type: String
+    Default: RoleManagerWrite
+    AllowedPattern: "^[\\w+=,.@-]{1,64}$"
+    Description: Name of the write role in every account (must match rolemgr-member-roles.yaml).
+
+Conditions:
+  RestrictToOrg: !Not [!Equals [!Ref OrgId, ""]]
+
+Resources:
+  BrokerUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: rolemgr-broker
+      Path: /
+      Tags:
+        - Key: managed-by
+          Value: rolemgr
+        - Key: purpose
+          Value: rolemgr-broker-assume-role-only
+      # No console password (LoginProfile), no groups, no managed policies.
+      # The inline policy below is the user's entire permission set.
+      Policies:
+        - PolicyName: rolemgr-broker-assume-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The only thing the broker may do: assume the rolemgr roles in
+              # (organization) accounts and stamp the session with a
+              # SourceIdentity (the rolemgr operator's email). The roles' trust
+              # policies require both actions.
+              - Sid: AssumeRoleManagerRoles
+                Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                  - sts:SetSourceIdentity
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:iam::*:role/${ReadRoleName}"
+                  - !Sub "arn:${AWS::Partition}:iam::*:role/${WriteRoleName}"
+                Condition: !If
+                  - RestrictToOrg
+                  - StringEquals:
+                      aws:ResourceOrgID: !Ref OrgId
+                  - !Ref AWS::NoValue
+              # Defense in depth: refuse any AssumeRole that does not carry a
+              # SourceIdentity, so every downstream CloudTrail event is
+              # attributable to a person.
+              - Sid: DenyAssumeWithoutSourceIdentity
+                Effect: Deny
+                Action: sts:AssumeRole
+                Resource: "*"
+                Condition:
+                  "Null":
+                    sts:SourceIdentity: "true"
+
+Outputs:
+  BrokerUserName:
+    Description: IAM user name of the broker. Create its access key by hand.
+    Value: !Ref BrokerUser
+  BrokerUserArn:
+    Description: >-
+      Pass this as BrokerPrincipalArn to rolemgr-member-roles.yaml (StackSet and
+      the management-account stack).
+    Value: !GetAtt BrokerUser.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-BrokerUserArn"
