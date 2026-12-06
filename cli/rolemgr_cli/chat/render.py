@@ -93,19 +93,24 @@ class TurnRenderer:
             if kind == "thinking":
                 self.console.print("[dim]thinking[/dim]")
             self._kind = kind
-            self._live = Live(
-                self._renderable(), console=self.console, refresh_per_second=10, transient=False
-            )
-            self._live.start()
+            if self.console.is_terminal:
+                self._live = Live(
+                    self._renderable(), console=self.console, refresh_per_second=10,
+                    transient=False,
+                )
+                self._live.start()
         self._buf += chunk
-        assert self._live is not None
-        self._live.update(self._renderable())
+        if self._live is not None:
+            self._live.update(self._renderable())
 
     def flush(self) -> None:
         """Finish the current thinking/answer segment (prints its final form)."""
         if self._live is not None:
             self._live.update(self._renderable())
             self._live.stop()
+        elif self._kind is not None and self._buf:
+            # Not a terminal (pipe/log): no live redraw, print the finished segment once.
+            self.console.print(self._renderable())
         self._live, self._kind, self._buf = None, None, ""
 
     def close(self) -> None:
