@@ -38,6 +38,32 @@ def _read_credentials() -> dict[str, str]:
     return {"access_key_id": key_id.strip(), "secret_access_key": secret.strip()}
 
 
+def connection_body(
+    name: str,
+    type_: str,
+    credentials: dict[str, str],
+    *,
+    region: str | None = None,
+    read_role: str | None = None,
+    write_role: str | None = None,
+) -> dict[str, Any]:
+    """The ``POST /connections`` body (Phase 1). Also used by the chat's credentials flow."""
+    body: dict[str, Any] = {
+        "provider": "aws",
+        "name": name,
+        "type": type_,
+        "auth_method": "access_key",
+        "credentials": credentials,
+    }
+    if region:
+        body["region"] = region
+    if read_role:
+        body["read_role_name"] = read_role
+    if write_role:
+        body["write_role_name"] = write_role
+    return body
+
+
 @app.command("list")
 def list_connections(
     all_pages: Annotated[bool, typer.Option("--all", help="Fetch every page.")] = False,
@@ -74,20 +100,14 @@ def add(
     or prompted for (the secret is hidden). Discovery starts automatically.
     """
     client = get_client()
-    body: dict[str, Any] = {
-        "provider": "aws",
-        "name": name,
-        "type": type_.value,
-        "auth_method": "access_key",
-        "credentials": _read_credentials(),
-    }
-    if region:
-        body["region"] = region
-    if read_role:
-        body["read_role_name"] = read_role
-    if write_role:
-        body["write_role_name"] = write_role
-
+    body = connection_body(
+        name,
+        type_.value,
+        _read_credentials(),
+        region=region,
+        read_role=read_role,
+        write_role=write_role,
+    )
     data = client.post("/connections", json=body)
     job_id = data.get("discovery_job_id")
     if is_json():

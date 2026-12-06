@@ -1,7 +1,7 @@
 """INTERFACE between the agent (src/agent, agent-core) and chat (src/chat, chat-api).
 
 Owned by the lead: change it only through a change request. agent-core implements
-`build_user_message`, `tools_for` and `run_turn` (in src/agent/loop.py) and re-exports them from
+`llm_configured`, `build_user_message`, `tools_for` and `run_turn`, and re-exports them from
 src/agent/__init__.py; chat-api only imports from `src.agent` / `src.agent.interface`.
 
 Flow of one turn:
@@ -93,6 +93,10 @@ class TurnResult:
 
 
 # Signatures implemented by agent-core (in src/agent/loop.py etc.):
+#
+# def llm_configured() -> bool
+#     True if the configured provider can run (fake, or anthropic with an API key).
+#     chat-api returns 503 llm_not_configured otherwise.
 #
 # def tools_for(user: CurrentUser) -> tuple[str, ...]
 #     Names of the tools this user may use. chat-api stores it on the session at creation.

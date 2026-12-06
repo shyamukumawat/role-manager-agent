@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import respx
 from typer.testing import CliRunner
+
+# Let test modules import small helper modules from this folder (e.g. ``chat_helpers``).
+sys.path.insert(0, str(Path(__file__).parent))
 
 SERVER = "https://rolemgr.test"
 API = SERVER + "/api/v1"
@@ -140,6 +145,10 @@ def cli_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(jobs, "POLL_INTERVAL", 0)
     monkeypatch.setattr(jobs.time, "sleep", lambda _s: None)
+    # Never wait between chat stream reconnects.
+    from rolemgr_cli.chat import api as chat_api
+
+    monkeypatch.setattr(chat_api, "RECONNECT_DELAYS", (0, 0, 0))
     return cfg
 
 

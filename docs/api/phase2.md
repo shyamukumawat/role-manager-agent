@@ -24,8 +24,10 @@ Request: `{"title": "optional, ≤120 chars"}`
 Response `Session`:
 ```json
 {"id":"uuid","title":"New chat","provider":"anthropic","model":"claude-opus-5-5",
- "status":"active","turn_count":0,"created_at":"…","last_message_at":null,"active_turn":null}
+ "status":"active","turn_count":0,"created_at":"…","last_message_at":null,"active_turn":null,
+ "last_event_seq":0}
 ```
+`last_event_seq` is the `seq` of the newest stored event (0 if none); a resuming client streams from it.
 `active_turn` is `null` or `{"id":"uuid","status":"queued|running|awaiting_input"}`.
 
 The title defaults to `"New chat"`. After the first message, the server sets it to the first 60 characters of that message, if the caller gave no title.
@@ -51,7 +53,7 @@ Request: `{"title"?: str, "status"?: "archived"|"active"}`
 - `content` uses the neutral block types (see `backend/src/agent/interface.py`): `text`, `tool_use`, `tool_result`, `event`.
 - **Blocks with `hidden: true` are removed** from responses.
 - **Raw provider payloads (thinking) are never returned.**
-- `limit` is 1–500 (default 100). `next_after_seq` is `null` when there are no more items.
+- `limit` is 1–500 (default 100). `next_after_seq` is the `seq` to pass as `after_seq` for the next page, or `null` when there are no more stored rows. A page may hold fewer than `limit` items, because fully hidden messages are skipped.
 
 ### `POST /chat/sessions/{id}/messages` → 202
 The body must contain exactly one of the two forms:
@@ -123,6 +125,7 @@ The model **never** sees AWS secrets.
    - on success: `{"event":{"kind":"connection_result","request_id",...,"ok":true,"connection_id":"…"}}`
    - on failure: `ok:false`, `"error_code":"<code from /connections>"`
    - if the user aborts (Ctrl-C): `ok:false`, `"error_code":"user_cancelled"`
+   - if the server can't be reached: `ok:false`, `"error_code":"network_error"`
 5. A new turn starts, and the agent continues the guide (e.g. it runs `refresh_account`).
 
 ## Setup templates
@@ -138,7 +141,7 @@ Capability: `inventory.read`.
  "budget":{"daily_tokens":2000000,"used_today":12345,"resets_at":"2026-12-07T00:00:00Z"},
  "days":[{"date":"2026-12-06","input_tokens":1000,"output_tokens":200,"cache_read_tokens":5000,"llm_calls":4}]}
 ```
-- `days` is 1–90.
+- `?days=` is 1–90. The `days` list covers every day in the window, oldest first; days without usage are zero-filled.
 - `?person_id=` lets you see someone else's usage. It needs `audit.read_all` (super_admin); otherwise `403 insufficient_permissions`.
 - `daily_tokens: 0` means no budget.
 - **Budget arithmetic:**
