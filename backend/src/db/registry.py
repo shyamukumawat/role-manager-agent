@@ -17,6 +17,8 @@ FEATURE_MODULES: tuple[str, ...] = (
     "connections",
     "inventory",
     "snapshot",
+    "chat",
+    "setup",
 )
 
 

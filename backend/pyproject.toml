@@ -18,6 +18,7 @@ dependencies = [
     "boto3>=1.35",
     "typer>=0.12",
     "rich>=13.8",
+    "anthropic>=0.80",
 ]
 
 [project.scripts]

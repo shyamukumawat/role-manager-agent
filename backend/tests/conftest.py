@@ -24,6 +24,9 @@ os.environ.setdefault("ROLEMGR_AWS_REGION", "us-east-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
+# Tests never call a real LLM.
+os.environ["ROLEMGR_LLM_PROVIDER"] = "fake"
+os.environ["ROLEMGR_ANTHROPIC_API_KEY"] = ""
 
 from src.auth.deps import CurrentUser, current_user  # noqa: E402
 from src.config import get_settings  # noqa: E402

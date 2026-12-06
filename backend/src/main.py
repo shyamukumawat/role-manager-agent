@@ -1,9 +1,12 @@
 """API entrypoint:  uvicorn src.main:app
 
 Routers are discovered from feature modules (see src/db/registry.py), all under /api/v1.
+A module's api.py may also define `on_startup()` / `on_shutdown()`; they run in the app lifespan.
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -19,7 +22,20 @@ API_PREFIX = "/api/v1"
 def create_app() -> FastAPI:
     logging.basicConfig(level=logging.INFO)
     import_all_models()
+    modules = api_modules()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        for m in modules:
+            if hasattr(m, "on_startup"):
+                m.on_startup()
+        yield
+        for m in modules:
+            if hasattr(m, "on_shutdown"):
+                m.on_shutdown()
+
     app = FastAPI(
+        lifespan=lifespan,
         title="rolemgr",
         version="0.1.0",
         description="Governed access-management agent (AWS first).",
@@ -41,7 +57,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"status": "unavailable", "database": "error"}, 503)
         return JSONResponse({"status": "ok", "database": "ok"})
 
-    for module in api_modules():
+    for module in modules:
         app.include_router(module.router, prefix=API_PREFIX)
     return app
 
